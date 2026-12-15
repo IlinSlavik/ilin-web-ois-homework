@@ -3,22 +3,31 @@ from sqlalchemy import select
 
 from app.auth import CurrentUser
 from app.db import SessionDep
-from app.models import Event, Registration, Room
-from app.schemas import MyRegistrationRead
+from app.models import Club, Event, Registration, Room
+from app.schemas import MyRegistration
 
 router = APIRouter(prefix="/api/me", tags=["Личный кабинет"])
 
 
-@router.get("/registrations", response_model=list[MyRegistrationRead], summary="Мои активные записи")
+@router.get("/registrations", response_model=list[MyRegistration], summary="Мои активные записи")
 def my_registrations(user: CurrentUser, session: SessionDep):
     rows = session.execute(
-        select(Event.id, Event.title, Event.starts_at, Room.name)
-        .join(Registration, Registration.event_id == Event.id)
+        select(Registration.id, Event, Club, Room)
+        .join(Event, Event.id == Registration.event_id)
+        .join(Club, Club.id == Event.club_id)
         .join(Room, Room.id == Event.room_id)
         .where(Registration.user_id == user.id, Registration.status == "active")
         .order_by(Event.starts_at, Event.id)
     ).all()
     return [
-        {"event_id": event_id, "title": title, "starts_at": starts_at, "room_name": room_name}
-        for event_id, title, starts_at, room_name in rows
+        {
+            "registration_id": registration_id,
+            "event_id": event.id,
+            "title": event.title,
+            "starts_at": event.starts_at,
+            "ends_at": event.ends_at,
+            "club": club,
+            "room": room,
+        }
+        for registration_id, event, club, room in rows
     ]
