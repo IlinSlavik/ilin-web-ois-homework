@@ -35,9 +35,11 @@ WITH bounds AS (
 )
 SELECT r.name,
        ROUND(COALESCE(SUM(
-           EXTRACT(EPOCH FROM (
-               LEAST(e.ends_at, b.month_end) - GREATEST(e.starts_at, b.month_start)
-           )) / 3600.0
+           CASE WHEN e.id IS NULL THEN NULL ELSE
+               EXTRACT(EPOCH FROM (
+                   LEAST(e.ends_at, b.month_end) - GREATEST(e.starts_at, b.month_start)
+               )) / 3600.0
+           END
        ), 0)::numeric, 2) AS hours
 FROM rooms r
 CROSS JOIN bounds b
