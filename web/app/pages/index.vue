@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Club, EventPage } from '~/types/api'
+import type { Club, EventItem, EventPage } from '~/types/api'
 
 const PAGE_SIZE = 6
 const route = useRoute()
@@ -27,6 +27,27 @@ const apiQuery = computed(() => ({
   ...(days7.value ? { date_from: tomskToday.value, date_to: dateTo.value } : {}),
 }))
 const { data: afisha, error } = await useFetch<EventPage>('/api/events', { query: apiQuery })
+const publishedEvents = useLivePublishedEvents()
+
+watch(publishedEvents, async (ids) => {
+  if (!afisha.value || page.value !== 1) return
+  for (const id of ids) {
+    if (afisha.value.items.some(item => item.id === id)) continue
+    try {
+      const item = await $fetch<EventItem>(`/api/events/${id}`)
+      if (clubId.value && item.club_id !== clubId.value) continue
+      if (days7.value) {
+        const itemDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tomsk' }).format(new Date(item.starts_at))
+        if (itemDate < tomskToday.value || itemDate > dateTo.value) continue
+      }
+      const items = [...afisha.value.items, item].sort((a, b) => a.starts_at.localeCompare(b.starts_at))
+      afisha.value = { ...afisha.value, items: items.slice(0, PAGE_SIZE), total: afisha.value.total + 1 }
+    }
+    catch {
+      // A publication can be reverted before the detail request reaches the API.
+    }
+  }
+}, { deep: true })
 
 if (error.value) {
   throw createError({ status: 502, statusText: 'Bad Gateway', message: 'Не удалось загрузить афишу', fatal: true })

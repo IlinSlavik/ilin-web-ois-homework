@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from app.auth import CurrentUser, ensure_can_manage
 from app.db import SessionDep, violated_constraint
 from app.models import Event, Registration, User, Room
+from app.live import notify_seats
 from app.schemas import ErrorResponse, Participant, RegistrationRead
 
 router = APIRouter(prefix="/api/events/{event_id}/registrations", tags=["Записи"])
@@ -47,6 +48,7 @@ def register(event_id: int, user: CurrentUser, session: SessionDep):
     registration = Registration(event_id=event_id, user_id=user.id)
     session.add(registration)
     try:
+        notify_seats(session, event_id)
         session.commit()
     except IntegrityError as exc:
         session.rollback()
@@ -78,6 +80,7 @@ def cancel_my_registration(event_id: int, user: CurrentUser, session: SessionDep
     if registration is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Активная запись не найдена")
     registration.status = "cancelled"
+    notify_seats(session, event_id)
     session.commit()
     return None
 

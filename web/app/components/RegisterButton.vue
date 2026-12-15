@@ -6,6 +6,7 @@ const emit = defineEmits<{ changed: [] }>()
 
 const user = useUser()
 const route = useRoute()
+const free = useFreeSeats(() => props.event)
 
 const { data: mine, status, refresh } = await useFetch<{ registrations: MyRegistration[] }>('/bff/my', {
   server: false,
@@ -43,8 +44,8 @@ async function act(method: 'POST' | 'DELETE') {
       <p class="register__status">Вы записаны</p>
       <button class="button button--ghost" :disabled="pending" @click="act('DELETE')">Отменить запись</button>
     </template>
-    <button v-else class="button" :disabled="pending || event.free_seats <= 0" @click="act('POST')">
-      {{ event.free_seats > 0 ? 'Записаться' : 'Мест нет' }}
+    <button v-else class="button" :disabled="pending || free <= 0" @click="act('POST')">
+      {{ free > 0 ? 'Записаться' : 'Мест нет' }}
     </button>
     <p v-if="message" class="form__error" role="alert">{{ message }}</p>
   </div>

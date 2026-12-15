@@ -17,6 +17,61 @@ if (error.value) {
   })
 }
 
+const liveStatus = useLiveStatus(() => event.value!)
+const viewers = ref(0)
+let viewersSource: EventSource | null = null
+let viewersHiddenTimer: ReturnType<typeof setTimeout> | null = null
+let viewersHiddenAt = 0
+
+function connectViewers() {
+  if (viewersSource || document.visibilityState === 'hidden') return
+  viewersSource = new EventSource(`/api/live/events/${id.value}/viewers`)
+  viewersSource.addEventListener('viewers', (message) => {
+    const update = JSON.parse((message as MessageEvent).data) as { event_id: number, count: number }
+    if (update.event_id === Number(id.value)) viewers.value = update.count
+  })
+}
+
+function closeViewers() {
+  viewersSource?.close()
+  viewersSource = null
+}
+
+const onVisibilityChange = () => {
+  if (document.visibilityState === 'hidden') {
+    viewersHiddenAt = Date.now()
+    if (viewersHiddenTimer) clearTimeout(viewersHiddenTimer)
+    viewersHiddenTimer = setTimeout(() => {
+      closeViewers()
+      viewersHiddenTimer = null
+    }, 60_000)
+  }
+  else {
+    const wasHiddenLong = viewersHiddenAt > 0 && Date.now() - viewersHiddenAt >= 60_000
+    if (viewersHiddenTimer) clearTimeout(viewersHiddenTimer)
+    viewersHiddenTimer = null
+    viewersHiddenAt = 0
+    if (wasHiddenLong) closeViewers()
+    connectViewers()
+  }
+}
+
+watch(id, () => {
+  closeViewers()
+  viewers.value = 0
+  connectViewers()
+})
+
+onMounted(() => {
+  connectViewers()
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
+onBeforeUnmount(() => {
+  closeViewers()
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  if (viewersHiddenTimer) clearTimeout(viewersHiddenTimer)
+})
+
 const canManage = computed(() => !!event.value && !!user.value && (
   user.value.role === 'admin'
   || (user.value.role === 'organizer' && user.value.clubs.some(club => club.id === event.value!.club_id))
@@ -71,7 +126,7 @@ useSeoMeta({
   <article v-if="event" class="event">
     <NuxtLink to="/" class="back">← Вся афиша</NuxtLink>
     <p class="card__club"><NuxtLink :to="`/clubs/${event.club.slug}`">{{ event.club.name }}</NuxtLink></p>
-    <span v-if="event.status === 'pending'" class="badge">На модерации</span>
+    <span v-if="liveStatus !== 'published'" class="badge">{{ liveStatus === 'pending' ? 'На модерации' : (liveStatus === 'rejected' ? 'Отклонено' : 'Отменено') }}</span>
     <h1>{{ event.title }}</h1>
 
     <dl class="facts">
@@ -80,16 +135,15 @@ useSeoMeta({
       <dt>Где</dt>
       <dd>{{ event.room.name }}, {{ event.room.building }}</dd>
       <dt>Места</dt>
-      <dd class="seats" :class="{ 'seats--none': event.free_seats <= 0 }">
-        {{ seatsLabel(event.free_seats) }} из {{ event.capacity }}
-      </dd>
+      <dd><SeatsLabel :event="event" show-capacity /></dd>
     </dl>
 
     <p class="event__description">{{ event.description }}</p>
     <div v-if="canManage" class="register">
       <NuxtLink class="button" :to="`/events/${event.id}/edit`">Изменить</NuxtLink>
     </div>
-    <RegisterButton v-if="event.status === 'published'" :event="event" />
+    <p class="form__hint">Сейчас смотрят: {{ viewers }}</p>
+    <RegisterButton v-if="liveStatus === 'published'" :event="event" />
 
     <section v-if="canManage" class="participants">
       <h2>Участники<template v-if="participantsLoaded"> ({{ participants.length }})</template></h2>

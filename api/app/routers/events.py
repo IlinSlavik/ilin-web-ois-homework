@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, selectinload, with_expression
 from app.auth import CurrentUser, OptionalUser, ensure_can_manage
 from app.db import SessionDep, violated_constraint
 from app.models import Club, Event, Registration, Room
+from app.live import notify_seats
 from app.schemas import ErrorResponse, EventCreate, EventPage, EventRead, EventUpdate
 
 router = APIRouter(prefix="/api/events", tags=["Мероприятия"])
@@ -166,6 +167,7 @@ def create_event(payload: EventCreate, user: CurrentUser, session: SessionDep):
 def update_event(event_id: int, payload: EventUpdate, user: CurrentUser, session: SessionDep):
     event = get_event_or_404(session, event_id)
     ensure_can_manage(user, event.club)
+    old_capacity = event.capacity
     current = {name: getattr(event, name) for name in EventCreate.model_fields}
     merged = {**current, **payload.model_dump(exclude_unset=True)}
     try:
@@ -176,6 +178,8 @@ def update_event(event_id: int, payload: EventUpdate, user: CurrentUser, session
     check_business_rules(session, checked, event_id=event_id)
     for name, value in checked.items():
         setattr(event, name, value)
+    if event.capacity != old_capacity:
+        notify_seats(session, event_id)
     commit_or_409(session)
     return load_for_read(session, event.id)
 

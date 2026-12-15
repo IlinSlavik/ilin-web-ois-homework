@@ -13,6 +13,7 @@ from wtforms import SelectField
 from app.db import SessionLocal, engine
 from app.models import AuditLog, AuthSession, Club, Event, Registration, Room, User
 from app.security import SESSION_TTL, new_session_token, token_digest, verify_password
+from app.live import notify_seats
 
 SECRET_KEY = os.environ.get("SECRET_KEY", "dev-only-not-a-secret")
 
@@ -96,7 +97,7 @@ class EventAdmin(ModelView, model=Event):
     column_searchable_list = [Event.title]
     column_sortable_list = [Event.id, Event.starts_at, Event.status]
     column_default_sort = [(Event.starts_at, False)]
-    form_excluded_columns = [Event.created_at]
+    form_excluded_columns = [Event.created_at, Event.status]
     form_overrides = {"status": SelectField}
     form_args = {
         "status": {"choices": STATUSES},
@@ -123,13 +124,18 @@ class EventAdmin(ModelView, model=Event):
         with SessionLocal() as session:
             for pk in pks:
                 event = session.get(Event, int(pk))
-                if event is None or event.status != "pending":
+                if event is None:
+                    continue
+                if new_status in {"published", "rejected"} and event.status != "pending":
+                    continue
+                if new_status == "cancelled" and event.status not in {"pending", "published"}:
                     continue
                 if new_status == "rejected" and not (event.reject_reason or "").strip():
                     missing_reason = True
                     continue
                 old_status = event.status
                 event.status = new_status
+                notify_seats(session, event.id)
                 session.add(AuditLog(
                     user_id=actor_id,
                     action=new_status,
@@ -152,6 +158,10 @@ class EventAdmin(ModelView, model=Event):
     @action(name="reject", label="Отклонить", confirmation_message="Отклонить выбранные мероприятия?")
     async def reject(self, request: Request) -> RedirectResponse:
         return await self._set_status(request, "rejected")
+
+    @action(name="cancel", label="Отменить", confirmation_message="Отменить выбранные мероприятия?")
+    async def cancel(self, request: Request) -> RedirectResponse:
+        return await self._set_status(request, "cancelled")
 
 
 class ClubAdmin(ModelView, model=Club):

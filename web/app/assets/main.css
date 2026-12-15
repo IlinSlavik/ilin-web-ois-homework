@@ -110,3 +110,9 @@ a.button { display: inline-block; text-decoration: none; }
   display: inline-block; margin: 0 0 16px; padding: 4px 12px; border-radius: 999px;
   background: #fdeee6; color: var(--warn); font-weight: 600;
 }
+
+.header__connection { color: #8fa8bc; font-size: 0.875rem; white-space: nowrap; }
+.header__connection--online { color: #9de0bd; }
+.seats--changed { transition: color 0.2s ease; font-weight: 700; }
+.participants { margin-top: 32px; }
+.participants h2 { font-size: 1.25rem; }

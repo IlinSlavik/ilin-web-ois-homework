@@ -58,3 +58,15 @@ export interface Participant {
   full_name: string
   created_at: string
 }
+
+
+export interface SeatsUpdate {
+  event_id: number
+  free_seats: number
+  status: string
+}
+
+export interface ViewersUpdate {
+  event_id: number
+  count: number
+}
