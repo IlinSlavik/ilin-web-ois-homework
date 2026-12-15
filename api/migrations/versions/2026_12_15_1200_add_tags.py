@@ -1,7 +1,7 @@
 """add tags and event_tags association table
 
 Revision ID: add_tags_20261215
-Revises: c9b2edd051a6
+Revises: 7222c5e25ea9
 Create Date: 2026-12-15 12:00:00
 """
 from typing import Sequence, Union
@@ -10,7 +10,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision: str = "add_tags_20261215"
-down_revision: Union[str, Sequence[str], None] = "c9b2edd051a6"
+down_revision: Union[str, Sequence[str], None] = "7222c5e25ea9"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

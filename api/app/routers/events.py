@@ -7,14 +7,20 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.auth import CurrentUser, ensure_can_manage
 from app.db import SessionDep, violated_constraint
-from app.models import Club, Event, Registration, Room, User
+from app.models import Club, Event, Registration, Room
 from app.schemas import ErrorResponse, EventCreate, EventPage, EventRead, EventUpdate
 
 router = APIRouter(prefix="/api/events", tags=["Мероприятия"])
 
 NOT_FOUND = {404: {"model": ErrorResponse, "description": "Мероприятие не найдено"}}
 CONFLICT = {409: {"model": ErrorResponse, "description": "Нарушено бизнес-правило (BR-1, BR-6)"}}
+
+FORBIDDEN = {
+    401: {"model": ErrorResponse, "description": "Не выполнен вход"},
+    403: {"model": ErrorResponse, "description": "Нет прав на мероприятия этого клуба (BR-8)"},
+}
 
 TOMSK = timezone(timedelta(hours=7))  # часовой пояс вуза: границы дат в фильтрах
 ACTIVE = ("pending", "published")     # статусы, при которых мероприятие держит аудиторию
@@ -136,15 +142,11 @@ def get_event(event_id: int, session: SessionDep):
     responses=CONFLICT,
     summary="Создать мероприятие",
 )
-def create_event(payload: EventCreate, session: SessionDep):
-    """Новое мероприятие получает статус «на модерации» (BR-9). Проверяются BR-1 и BR-6."""
+def create_event(payload: EventCreate, user: CurrentUser, session: SessionDep):
     data = payload.model_dump()
     club = check_business_rules(session, data)
-    if not club.organizers:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "У клуба нет организатора")
-    # Входа в систему пока нет: автором считаем первого организатора клуба.
-    # Когда появится вход, автором станет текущий пользователь.
-    event = Event(**data, author=club.organizers[0])
+    ensure_can_manage(user, club)
+    event = Event(**data, author=user)
     session.add(event)
     commit_or_409(session)
     return event_read(session, event.id)
@@ -156,9 +158,9 @@ def create_event(payload: EventCreate, session: SessionDep):
     responses={**NOT_FOUND, **CONFLICT},
     summary="Изменить мероприятие",
 )
-def update_event(event_id: int, payload: EventUpdate, session: SessionDep):
-    """Меняет только переданные поля. Результат проверяется по тем же правилам, что и при создании."""
+def update_event(event_id: int, payload: EventUpdate, user: CurrentUser, session: SessionDep):
     event = get_event_or_404(session, event_id)
+    ensure_can_manage(user, event.club)
     current = {name: getattr(event, name) for name in EventCreate.model_fields}
     merged = {**current, **payload.model_dump(exclude_unset=True)}
     try:
@@ -173,84 +175,14 @@ def update_event(event_id: int, payload: EventUpdate, session: SessionDep):
     return event_read(session, event.id)
 
 
-@router.post(
-    "/{event_id}/registrations/{user_id}",
-    status_code=status.HTTP_201_CREATED,
-    summary="Записать студента на мероприятие",
-)
-def register_user(event_id: int, user_id: int, session: SessionDep):
-    """Временный адрес до появления авторизации; повторная запись после отмены разрешена."""
-    event = session.scalar(select(Event).where(Event.id == event_id).with_for_update())
-    if event is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Мероприятие не найдено")
-    if event.status != "published":
-        raise HTTPException(status.HTTP_409_CONFLICT, "Мероприятие недоступно для записи")
-    if session.get(User, user_id) is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Студент не найден")
-    active_count = session.scalar(
-        select(func.count(Registration.id)).where(
-            Registration.event_id == event_id, Registration.status == "active"
-        )
-    )
-    if active_count >= event.capacity:
-        raise HTTPException(status.HTTP_409_CONFLICT, "Свободных мест нет")
-    existing = session.scalar(
-        select(Registration).where(
-            Registration.event_id == event_id,
-            Registration.user_id == user_id,
-            Registration.status == "active",
-        )
-    )
-    if existing is not None:
-        raise HTTPException(status.HTTP_409_CONFLICT, "Студент уже записан")
-    registration = session.scalar(
-        select(Registration).where(
-            Registration.event_id == event_id, Registration.user_id == user_id
-        )
-    )
-    if registration is None:
-        session.add(Registration(event_id=event_id, user_id=user_id, status="active"))
-    else:
-        registration.status = "active"
-    try:
-        session.commit()
-    except IntegrityError as exc:
-        session.rollback()
-        raise HTTPException(status.HTTP_409_CONFLICT, "Не удалось записать студента") from exc
-    return {"status": "active"}
-
-
-@router.delete(
-    "/{event_id}/registrations/{user_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-    summary="Отменить запись студента",
-)
-def cancel_registration(event_id: int, user_id: int, session: SessionDep):
-    event = session.scalar(select(Event).where(Event.id == event_id).with_for_update())
-    if event is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Мероприятие не найдено")
-    if event.starts_at <= datetime.now(timezone.utc):
-        raise HTTPException(status.HTTP_409_CONFLICT, "Мероприятие уже началось")
-    registration = session.scalar(
-        select(Registration).where(
-            Registration.event_id == event_id,
-            Registration.user_id == user_id,
-            Registration.status == "active",
-        )
-    )
-    if registration is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Активная запись не найдена")
-    registration.status = "cancelled"
-    session.commit()
-    return None
-
-
 @router.delete(
     "/{event_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     responses=NOT_FOUND,
     summary="Удалить мероприятие",
 )
-def delete_event(event_id: int, session: SessionDep):
-    session.delete(get_event_or_404(session, event_id))
+def delete_event(event_id: int, user: CurrentUser, session: SessionDep):
+    event = get_event_or_404(session, event_id)
+    ensure_can_manage(user, event.club)
+    session.delete(event)
     session.commit()
