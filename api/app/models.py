@@ -13,7 +13,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import ExcludeConstraint
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, query_expression
 
 from app.db import Base
 
@@ -121,6 +121,7 @@ class Event(Base):
     room: Mapped[Room] = relationship()
     author: Mapped[User] = relationship()
     tags: Mapped[list["Tag"]] = relationship(secondary=event_tags, back_populates="events")
+    free_seats: Mapped[int | None] = query_expression()
 
     def __str__(self) -> str:
         return self.title

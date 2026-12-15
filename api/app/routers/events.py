@@ -5,9 +5,9 @@ from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload, with_expression
 
-from app.auth import CurrentUser, ensure_can_manage
+from app.auth import CurrentUser, OptionalUser, ensure_can_manage
 from app.db import SessionDep, violated_constraint
 from app.models import Club, Event, Registration, Room
 from app.schemas import ErrorResponse, EventCreate, EventPage, EventRead, EventUpdate
@@ -33,24 +33,25 @@ def get_event_or_404(session: Session, event_id: int) -> Event:
     return event
 
 
-def free_seats_expression():
-    active_count = (
-        select(func.count(Registration.id))
-        .where(Registration.event_id == Event.id, Registration.status == "active")
-        .correlate(Event)
-        .scalar_subquery()
-    )
-    return func.greatest(Event.capacity - active_count, 0)
+TAKEN = (
+    select(func.count())
+    .where(Registration.event_id == Event.id, Registration.status == "active")
+    .correlate(Event)
+    .scalar_subquery()
+)
+
+FOR_READ = (
+    selectinload(Event.club),
+    selectinload(Event.room),
+    with_expression(Event.free_seats, func.greatest(Event.capacity - TAKEN, 0)),
+)
 
 
-def event_read(session: Session, event_id: int) -> dict:
-    row = session.execute(
-        select(Event, free_seats_expression()).where(Event.id == event_id)
-    ).one_or_none()
-    if row is None:
+def load_for_read(session: Session, event_id: int) -> Event:
+    event = session.get(Event, event_id, options=FOR_READ, populate_existing=True)
+    if event is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Мероприятие не найдено")
-    event, free_seats = row
-    return {**EventRead.model_validate(event).model_dump(), "free_seats": free_seats}
+    return event
 
 
 def check_business_rules(session: Session, data: dict, event_id: int | None = None) -> Club:
@@ -117,22 +118,26 @@ def list_events(
         query = query.where(Event.starts_at < datetime.combine(next_day, time.min, TOMSK))
 
     total = session.scalar(select(func.count()).select_from(query.subquery()))
-    rows = session.execute(
-        query.add_columns(free_seats_expression())
+    items = session.scalars(
+        query.options(*FOR_READ)
         .order_by(Event.starts_at, Event.id)
         .offset((page - 1) * size)
         .limit(size)
     ).all()
-    items = [
-        {**EventRead.model_validate(event).model_dump(), "free_seats": free_seats}
-        for event, free_seats in rows
-    ]
     return {"items": items, "total": total, "page": page, "size": size}
 
 
 @router.get("/{event_id}", response_model=EventRead, responses=NOT_FOUND, summary="Одно мероприятие")
-def get_event(event_id: int, session: SessionDep):
-    return event_read(session, event_id)
+def get_event(event_id: int, user: OptionalUser, session: SessionDep):
+    event = load_for_read(session, event_id)
+    if event.status != "published":
+        is_admin = user is not None and user.role == "admin"
+        is_club_organizer = (
+            user is not None and user.role == "organizer" and event.club in user.clubs
+        )
+        if not (is_admin or is_club_organizer):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Мероприятие не найдено")
+    return event
 
 
 @router.post(
@@ -149,7 +154,7 @@ def create_event(payload: EventCreate, user: CurrentUser, session: SessionDep):
     event = Event(**data, author=user)
     session.add(event)
     commit_or_409(session)
-    return event_read(session, event.id)
+    return load_for_read(session, event.id)
 
 
 @router.patch(
@@ -172,7 +177,7 @@ def update_event(event_id: int, payload: EventUpdate, user: CurrentUser, session
     for name, value in checked.items():
         setattr(event, name, value)
     commit_or_409(session)
-    return event_read(session, event.id)
+    return load_for_read(session, event.id)
 
 
 @router.delete(

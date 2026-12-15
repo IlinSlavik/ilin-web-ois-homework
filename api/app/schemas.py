@@ -6,6 +6,8 @@ class Club(BaseModel):
 
     id: int
     name: str
+    slug: str
+    description: str
 
 
 class Room(BaseModel):
@@ -51,6 +53,9 @@ class EventRead(EventBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    status: str
+    club: Club
+    room: Room
     free_seats: int = Field(default=0, ge=0)
 
 
